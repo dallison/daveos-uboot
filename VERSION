@@ -1,0 +1,3 @@
+UBOOT_TAG=v2025.10
+BOARD=qemu-aarch64
+DEFCONFIG=qemu_arm64_defconfig

@@ -1,0 +1,9 @@
+/out/
+*.o
+*.a
+*.bin
+!boards/**/*.bin
+.DS_Store
+*.swp
+*.swo
+*~

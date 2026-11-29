@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# Build U-Boot for QEMU virt aarch64 with Clang + GNU aarch64 binutils.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=/dev/null
+source "$ROOT/VERSION"
+
+SRC="$ROOT/third_party/u-boot"
+BUILD="$ROOT/out/qemu-aarch64/build"
+DEST="$ROOT/out/qemu-aarch64"
+
+if [[ ! -f "$SRC/Makefile" ]]; then
+  echo "error: U-Boot submodule missing; run: git submodule update --init" >&2
+  exit 1
+fi
+
+# U-Boot requires GNU make (macOS /usr/bin/make is BSD make).
+if [[ -z "${MAKE:-}" ]]; then
+  if command -v gmake >/dev/null 2>&1; then
+    MAKE=gmake
+  else
+    MAKE=make
+  fi
+fi
+if ! "$MAKE" --version 2>/dev/null | head -1 | grep -qi 'GNU'; then
+  echo "error: need GNU make (brew install make → gmake)" >&2
+  exit 1
+fi
+
+# Target compiler: prefer Homebrew LLVM clang. Apple clang can produce a
+# qemu_arm64 image that hangs in DRAM init under QEMU.
+pick_clang() {
+  if [[ -n "${CLANG:-}" ]]; then
+    echo "$CLANG"
+    return
+  fi
+  if [[ -x /opt/homebrew/opt/llvm/bin/clang ]]; then
+    echo /opt/homebrew/opt/llvm/bin/clang
+    return
+  fi
+  if [[ -x /usr/local/opt/llvm/bin/clang ]]; then
+    echo /usr/local/opt/llvm/bin/clang
+    return
+  fi
+  command -v clang
+}
+CLANG="$(pick_clang)"
+if [[ -z "$CLANG" || ! -x "$CLANG" ]]; then
+  echo "error: clang not found (brew install llvm, or set CLANG=...)" >&2
+  exit 1
+fi
+
+# Host tools: prefer system/Apple clang; Homebrew LLVM 23+ can break host LD.
+if [[ -z "${HOSTCC:-}" ]]; then
+  if [[ -x /usr/bin/clang ]]; then
+    HOSTCC=/usr/bin/clang
+  else
+    HOSTCC="$CLANG"
+  fi
+fi
+
+# Prefer aarch64-elf- (Homebrew) then aarch64-linux-gnu- (Debian/Ubuntu).
+if [[ -z "${CROSS_COMPILE:-}" ]]; then
+  if command -v aarch64-elf-as >/dev/null 2>&1; then
+    CROSS_COMPILE=aarch64-elf-
+  elif command -v aarch64-linux-gnu-as >/dev/null 2>&1; then
+    CROSS_COMPILE=aarch64-linux-gnu-
+  else
+    echo "error: need aarch64-elf-as or aarch64-linux-gnu-as (CROSS_COMPILE)" >&2
+    exit 1
+  fi
+fi
+
+JOBS="${JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)}"
+
+mkdir -p "$BUILD" "$DEST"
+
+FRAGMENT="$ROOT/boards/qemu-aarch64/daveos.config"
+
+echo "==> defconfig $DEFCONFIG (tag $UBOOT_TAG)"
+"$MAKE" -C "$SRC" O="$BUILD" HOSTCC="$HOSTCC" "$DEFCONFIG"
+if [[ -f "$FRAGMENT" ]]; then
+  echo "==> apply $FRAGMENT"
+  # BSD/macOS-safe: append Kconfig fragment lines and olddefconfig.
+  # (upstream merge_config.sh uses GNU cp/sed options).
+  grep -v '^#' "$FRAGMENT" | grep -v '^$' >>"$BUILD/.config" || true
+  # Force-disable EFI capsule host tool even if defconfig enabled it.
+  if grep -q '^CONFIG_TOOLS_MKEFICAPSULE=y' "$BUILD/.config"; then
+    sed -i.bak 's/^CONFIG_TOOLS_MKEFICAPSULE=y/# CONFIG_TOOLS_MKEFICAPSULE is not set/' \
+      "$BUILD/.config"
+    rm -f "$BUILD/.config.bak"
+  fi
+  "$MAKE" -C "$SRC" O="$BUILD" HOSTCC="$HOSTCC" olddefconfig
+fi
+
+# Homebrew OpenSSL headers for host tools when present.
+if [[ -d /opt/homebrew/opt/openssl@3 ]]; then
+  export HOSTCFLAGS="${HOSTCFLAGS:-} -I/opt/homebrew/opt/openssl@3/include"
+  export HOSTLDFLAGS="${HOSTLDFLAGS:-} -L/opt/homebrew/opt/openssl@3/lib"
+  export PKG_CONFIG_PATH="/opt/homebrew/opt/openssl@3/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+fi
+
+# Let U-Boot's Makefile derive --target from CROSS_COMPILE and keep
+# arch flags such as -ffixed-x18 (required for Clang AArch64).
+echo "==> build HOSTCC=$HOSTCC CC=$CLANG CROSS_COMPILE=$CROSS_COMPILE"
+"$MAKE" -C "$SRC" O="$BUILD" -j"$JOBS" \
+  HOSTCC="$HOSTCC" \
+  CROSS_COMPILE="$CROSS_COMPILE" \
+  CC="$CLANG"
+
+cp -f "$BUILD/u-boot.bin" "$DEST/u-boot.bin"
+cp -f "$BUILD/u-boot" "$DEST/u-boot.elf" 2>/dev/null || true
+if [[ -f "$BUILD/u-boot.dtb" ]]; then
+  cp -f "$BUILD/u-boot.dtb" "$DEST/u-boot.dtb"
+fi
+
+{
+  echo "uboot_tag=$UBOOT_TAG"
+  echo "defconfig=$DEFCONFIG"
+  echo "hostcc=$($HOSTCC --version | head -1)"
+  echo "cc=$($CLANG --version | head -1)"
+  echo "cross_compile=$CROSS_COMPILE"
+  echo "built=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+} >"$DEST/build-info.txt"
+
+echo "==> artifacts in $DEST"
+ls -la "$DEST"

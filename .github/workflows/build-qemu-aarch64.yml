@@ -1,0 +1,59 @@
+name: build-qemu-aarch64
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang bison flex python3 swig libssl-dev \
+            binutils-aarch64-linux-gnu qemu-system-arm
+
+      - name: Build
+        env:
+          CROSS_COMPILE: aarch64-linux-gnu-
+          CLANG: clang
+          HOSTCC: clang
+        run: ./scripts/build-qemu-aarch64.sh
+
+      - name: Smoke QEMU
+        run: |
+          set -euo pipefail
+          qemu-system-aarch64 -machine virt -cpu cortex-a57 -m 512 -nographic \
+            -bios out/qemu-aarch64/u-boot.bin \
+            -serial mon:stdio </dev/null >qemu.log 2>&1 &
+          pid=$!
+          for i in $(seq 1 30); do
+            if grep -q "Hit any key to stop autoboot" qemu.log; then
+              echo "U-Boot OK"
+              kill "$pid" || true
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "U-Boot failed to reach autoboot" >&2
+          cat qemu.log >&2
+          kill "$pid" || true
+          exit 1
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: u-boot-qemu-aarch64
+          path: |
+            out/qemu-aarch64/u-boot.bin
+            out/qemu-aarch64/u-boot.elf
+            out/qemu-aarch64/build-info.txt
