@@ -77,6 +77,25 @@ JOBS="${JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)}"
 mkdir -p "$BUILD" "$DEST"
 
 FRAGMENT="$ROOT/boards/qemu-aarch64/daveos.config"
+BOOTELF_OVERRIDE="$ROOT/boards/qemu-aarch64/daveos_bootelf_exec.c"
+BOARD_DIR="$SRC/board/emulation/qemu-arm"
+
+# Inject DaveOS bootelf_exec override (cleanup_before_linux before jump).
+# Upstream bootelf_exec is a strong symbol; mark it weak so the board
+# override can replace it (idempotent across rebuilds).
+ELF_C="$SRC/lib/elf.c"
+if [[ -f "$BOOTELF_OVERRIDE" && -f "$ELF_C" ]]; then
+  if ! grep -q '^__weak unsigned long bootelf_exec' "$ELF_C"; then
+    echo "==> mark bootelf_exec __weak in lib/elf.c"
+    sed -i.bak 's/^unsigned long bootelf_exec/__weak unsigned long bootelf_exec/' "$ELF_C"
+    rm -f "$ELF_C.bak"
+  fi
+  echo "==> install daveos_bootelf_exec.c into $BOARD_DIR"
+  cp -f "$BOOTELF_OVERRIDE" "$BOARD_DIR/daveos_bootelf_exec.c"
+  if ! grep -q 'daveos_bootelf_exec.o' "$BOARD_DIR/Makefile"; then
+    echo 'obj-y	+= daveos_bootelf_exec.o' >>"$BOARD_DIR/Makefile"
+  fi
+fi
 
 echo "==> defconfig $DEFCONFIG (tag $UBOOT_TAG)"
 "$MAKE" -C "$SRC" O="$BUILD" HOSTCC="$HOSTCC" "$DEFCONFIG"

@@ -48,17 +48,14 @@ Quit with `Ctrl-A X`.
 
 ## DaveOS integration
 
-DaveOS today boots with QEMU `-kernel kernel.elf`. To go through U-Boot:
+DaveOS can boot via QEMU `-kernel`, or multi-stage through this firmware:
 
-1. Build this repo’s `out/qemu-aarch64/u-boot.bin`.
-2. Launch QEMU with `-bios` pointing at that binary.
-3. From the U-Boot prompt (or a `boot.cmd` / environment), load the DaveOS
-   kernel from virtio disk / TFTP and `booti` / `bootelf` as appropriate.
+1. `./scripts/build-qemu-aarch64.sh` → `out/qemu-aarch64/u-boot.bin`
+2. In the DaveOS tree: `./firmware/sync_uboot.sh`
+3. `bazel build //:qemu_uboot_smoke && bazel-bin/qemu_uboot_smoke.sh`
 
-See [`docs/daveos-integration.md`](docs/daveos-integration.md).
-
-Suggested DaveOS wiring: `DAVEOS_UBOOT_BIN` env / Bazel data dep on the
-released artifact; a `qemu_uboot` launcher next to `qemu_cmd`.
+U-Boot autoboots `bootelf -p 0x43000000` (ELF staged by QEMU `-device loader`
+with `force-raw=on`). Details: [`docs/daveos-integration.md`](docs/daveos-integration.md).
 
 ## Layout
 
